@@ -1,0 +1,8 @@
+# keno-emon-automation — $0 budget runtime deps
+requests>=2.31.0
+edge-tts>=6.1.9
+gTTS>=2.4.0
+Pillow>=10.0.0
+numpy>=1.26.0
+PyYAML>=6.0.0
+imageio-ffmpeg>=0.5.0
