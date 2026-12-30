@@ -1,0 +1,24 @@
+name: Check Bengali draft v3 (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate exact uploaded file
+        run: |
+          echo 'f524a9295132c058e3f5866b42a288381c7d2825f1f32195096db34822244e8f  content_engine_v3.py' | sha256sum -c -
+          python -m py_compile content_engine_v3.py
+      - name: Install HTTP client
+        run: python -m pip install 'requests>=2.31,<3'
+      - name: Generate one unique draft (no upload)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -c "import content_engine_v3 as e; r=e.prepare({'used_topics':[]},'short'); print('Topic:',r['topic']); print('Words:',r['word_count']); print('Status:',r['status'])"
