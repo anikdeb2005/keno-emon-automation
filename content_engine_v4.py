@@ -66,20 +66,38 @@ def gemini_draft(topic,kind,session=requests,override_prompt=None):
     models.sort(key=lambda name: next((i for i,p in enumerate(preferred)
                  if name == 'models/'+p), 10 if 'flash' in name else 20))
     status=[]
-    for model in models[:6]:
-        r=session.post(base+model+':generateContent',headers=headers,
-            json={'contents':[{'parts':[{'text':override_prompt or prompt(topic,kind)}]}],
-                  'generationConfig':{'responseMimeType':'application/json','temperature':0.7,'maxOutputTokens':8192}},timeout=90)
-        if r.status_code in (400,404,429,503):
-            status.append(str(r.status_code));continue
-        if r.status_code != 200:
-            raise RuntimeError(f'Gemini generateContent HTTP {r.status_code}; response body গোপন')
-        try:
-            raw=r.json()['candidates'][0]['content']['parts'][0]['text']
-            return json.loads(raw)
-        except (KeyError,IndexError,ValueError) as exc:
-            raise RuntimeError('Gemini বৈধ JSON খসড়া দেয়নি') from exc
-    raise RuntimeError('উপলব্ধ মডেলগুলো ব্যর্থ: HTTP '+','.join(status))
+    for model in models[:3]:
+        for attempt in range(2):
+            requested=override_prompt or prompt(topic,kind)
+            if attempt:
+                requested += '\nকেবল সম্পূর্ণ বৈধ JSON object দাও। Markdown, code fence বা ব্যাখ্যা নয়।'
+            r=session.post(base+model+':generateContent',headers=headers,
+                json={'contents':[{'parts':[{'text':requested}]}],
+                      'generationConfig':{'responseMimeType':'application/json',
+                          'responseJsonSchema':{'type':'object'},
+                          'temperature':0.3 if attempt else 0.6,'maxOutputTokens':12288}},timeout=120)
+            if r.status_code in (400,404,429,503):
+                status.append(str(r.status_code));break
+            if r.status_code != 200:
+                raise RuntimeError(f'Gemini generateContent HTTP {r.status_code}; response body গোপন')
+            try:
+                result=r.json()
+                raw=result['candidates'][0]['content']['parts'][0]['text']
+                candidate=raw.strip()
+                if candidate.startswith('```'):
+                    candidate=re.sub(r'^```(?:json)?\s*|\s*```$', '',candidate,flags=re.I).strip()
+                value=json.loads(candidate)
+                if isinstance(value,dict):return value
+            except (KeyError,IndexError,ValueError,TypeError):
+                pass
+            try:
+                reason=r.json().get('candidates',[{}])[0].get('finishReason','UNKNOWN')
+            except (ValueError,TypeError,IndexError):reason='UNKNOWN'
+            if reason not in ('STOP','MAX_TOKENS','SAFETY','RECITATION','OTHER'):
+                reason='UNKNOWN'
+            status.append('INVALID_JSON_'+reason)
+    raise RuntimeError('Gemini বৈধ JSON খসড়া দেয়নি; safe diagnostics: '+','.join(status[-6:]))
+
 
 def check_draft(topic,kind,draft,history):
     required=('title_bn','description_bn','narration_bn','first_comment_bn','visual_queries_en','fact_claims')
