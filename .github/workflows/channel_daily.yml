@@ -50,15 +50,15 @@ jobs:
           python -m pip install 'requests>=2.31,<3' 'edge-tts>=6' 'imageio-ffmpeg>=0.5' 'Pillow>=10'
       - name: Verify full publisher file is present
         run: |
-          echo '3f111764d57221d3a86a189d0ea7116f5505102888a3fbdc34ad9c531e10bfb1  channel_runner.py' | sha256sum -c -
-          python -m py_compile channel_runner.py
+          echo 'ff749b7780a0bb717dd54615bbde63e76dc4af74b265b431ed9ba564fc3e46c4  channel_runner_v2.py' | sha256sum -c -
+          python -m py_compile channel_runner_v2.py
       - name: Run validated channel pipeline
         run: |
           set -o pipefail
           if [ "$MANUAL_MODE" = "pilot_private" ]; then mode=short; elif [ -n "$MANUAL_MODE" ]; then mode="$MANUAL_MODE"; elif [ "$SCHEDULE" = "40 12 * * *" ]; then mode=short; elif [ "$SCHEDULE" = "10 14 * * 0,5" ]; then mode=long; else exit 2; fi
           echo "MODE=$mode; PUBLISH_GATE=$ENABLE_AUTO_PUBLISH"
           if [ "$ENABLE_AUTO_PUBLISH" = NO ]; then echo 'ERROR: repo Actions Variable ENABLE_AUTO_PUBLISH must equal true (pilot_private works without it). No upload.'; exit 1; fi
-          python channel_runner.py "$mode" 2>&1 | tee pipeline.log
+          python channel_runner_v2.py "$mode" 2>&1 | tee pipeline.log
           if [ "$ENABLE_AUTO_PUBLISH" = TEST_PRIVATE ]; then grep -q 'PRIVATE PILOT ONLY:' pipeline.log || { echo 'ERROR: Private upload confirmation missing'; exit 1; }; else grep -q 'SCHEDULE ACCEPTED' pipeline.log || { echo 'ERROR: Publish schedule confirmation missing'; exit 1; }; fi
       - name: Save history in repository
         if: always()
@@ -68,10 +68,3 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: channel-run-${{ github.run_id }}
-          path: |
-            pipeline.log
-            channel_work/sources.json
-            channel_history.json
-          if-no-files-found: ignore
-          retention-days: 7
