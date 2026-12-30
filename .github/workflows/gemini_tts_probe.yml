@@ -1,0 +1,27 @@
+name: Probe Bangla documentary TTS (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install HTTP library
+        run: python -m pip install 'requests>=2.31,<3'
+      - name: Synthesize one short Bengali narration (not a video)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python gemini_tts_probe.py
+      - name: Download voice audition
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-bn-voice-sample
+          path: gemini_bn_voice_sample.wav
+          retention-days: 7
