@@ -64,3 +64,14 @@ def gemini_draft(topic,kind,session=requests):
     preferred=['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-3-flash']
     models.sort(key=lambda name: next((i for i,p in enumerate(preferred)
                  if name == 'models/'+p), 10 if 'flash' in name else 20))
+    status=[]
+    for model in models[:6]:
+        r=session.post(base+model+':generateContent',headers=headers,
+            json={'contents':[{'parts':[{'text':prompt(topic,kind)}]}],
+                  'generationConfig':{'responseMimeType':'application/json','temperature':0.7}},timeout=90)
+        if r.status_code in (404,429,503):
+            status.append(str(r.status_code));continue
+        if r.status_code != 200:
+            raise RuntimeError(f'Gemini generateContent HTTP {r.status_code}; response body গোপন')
+        try:
+            raw=r.json()['candidates'][0]['content']['parts'][0]['text']
