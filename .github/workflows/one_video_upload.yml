@@ -1,0 +1,51 @@
+name: One video upload and schedule (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'ONLY choose upload_and_public_10min if you consent to public release'
+        required: true
+        type: choice
+        default: no_upload
+        options:
+          - no_upload
+          - upload_and_public_10min
+concurrency:
+  group: one-video-upload
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+      CONFIRM_SCHEDULE_PUBLIC: ${{ inputs.confirmation == 'upload_and_public_10min' && 'YES_UPLOAD_AND_PUBLISH' || 'NO' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Explain no-upload default
+        if: inputs.confirmation != 'upload_and_public_10min'
+        run: echo 'No upload. Explicit public confirmation not selected.'
+      - name: Install renderer libraries
+        if: inputs.confirmation == 'upload_and_public_10min'
+        run: python -m pip install 'requests>=2.31,<3' 'edge-tts>=6' 'imageio-ffmpeg>=0.5' 'Pillow>=10'
+      - name: Make real moving-footage MP4
+        if: inputs.confirmation == 'upload_and_public_10min'
+        run: python real_motion_preview.py
+      - name: Private upload then schedule public in 10 minutes
+        if: inputs.confirmation == 'upload_and_public_10min'
+        run: python upload_scheduled.py
+      - name: Keep source audit report
+        if: inputs.confirmation == 'upload_and_public_10min'
+        uses: actions/upload-artifact@v4
+        with:
+          name: footage-sources-${{ github.run_id }}
+          path: real_motion_work/footage_sources.json
+          retention-days: 7
