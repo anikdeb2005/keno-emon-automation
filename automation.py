@@ -659,6 +659,8 @@ def _media_item(kind: str, idx: int, mock: bool) -> dict:
     path = ARTIFACT_DIR / f"{kind}_{idx}.png"
     if mock:
         path.write_bytes(b"\x89PNG\r\n\x1a\nMOCK")  # placeholder asset
+    else:
+        raise RuntimeError("Live visual media integration incomplete; no placeholder asset allowed")
     return {"kind": kind, "index": idx, "path": str(path), "usable": frame_is_usable(path, mock)}
 
 
@@ -839,19 +841,8 @@ def assemble_full_video(script: dict, audio: dict, captions_ass: str, media: lis
     if mock:
         out.write_bytes(b"MOCK_VIDEO")  # placeholder artifact
         return str(out)
-    try:
-        import imageio_ffmpeg
-        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-        # real concat + grade + caption burn + loop-echo (guarded, simplified)
-        (ARTIFACT_DIR / "captions.ass").write_text(captions_ass, "utf-8")
-        cmd = [ffmpeg, "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:d={audio['total_dur']}",
-               "-i", audio["audio_path"], "-i", captions_ass,
-               "-filter_complex", f"[0][1:a]concat[out];[out]format=yuv420p[v]",
-               "-map", "[v]", "-map", "1:a", "-c:a", "aac", "-shortest", str(out)]
-        subprocess.run(cmd, check=False, capture_output=True)
-    except Exception:
-        out.write_bytes(b"MOCK_VIDEO")
-    return str(out)
+    raise RuntimeError("Real video assembly incomplete; refusing placeholder video")
+
 
 
 # ---------------------------------------------------------------------------
@@ -892,7 +883,11 @@ def get_youtube_access_token(mock: bool | None = None) -> str:
         "client_secret": os.environ["YOUTUBE_CLIENT_SECRET"],
         "refresh_token": os.environ["YOUTUBE_REFRESH_TOKEN"],
         "grant_type": "refresh_token"}, timeout=30)
-    return r.json()["access_token"]
+    r.raise_for_status()
+    token = r.json().get("access_token")
+    if not token:
+        raise RuntimeError("YouTube OAuth access token পাওয়া যায়নি")
+    return token
 
 
 def compute_scheduled_publish_at(target_bdt: str, mock: bool | None = None) -> str:
@@ -908,25 +903,55 @@ def compute_scheduled_publish_at(target_bdt: str, mock: bool | None = None) -> s
 
 def upload_video_to_youtube(video_path: str, meta: dict, privacy: str,
                             publish_at: str | None = None, mock: bool | None = None) -> dict:
+    """Resumable upload. Fail closed: only private uploads until production is verified."""
     mock = MOCK if mock is None else mock
     if mock:
-        return {"video_id": "MOCK_ID_" + sha_seed(meta.get("title", "x"))[:8],
+        return {"video_id": "MOCK_ID_" + str(sha_seed(meta.get("title", "x")))[:8],
                 "privacy": privacy, "publishAt": publish_at}
     import requests
+    from urllib.parse import urlsplit
+    path = Path(video_path)
+    if not path.is_file() or path.stat().st_size < 1024 or path.read_bytes()[:4] == b"MOCK":
+        raise RuntimeError("বৈধ MP4 নেই — আপলোড বন্ধ")
+    with path.open("rb") as f:
+        header = f.read(32)
+    if b"ftyp" not in header:
+        raise RuntimeError("MP4 signature নেই — আপলোড বন্ধ")
+    if privacy != "private" or publish_at:
+        raise RuntimeError("Production release যাচাই হয়নি; কেবল unscheduled private upload অনুমোদিত")
     token = get_youtube_access_token(mock=False)
-    # Resumable upload flow (guarded, simplified)
     body = {
         "snippet": {"title": meta["title"], "description": meta["description"],
-                    "tags": meta["tags"], "categoryId": "27",
+                    "tags": meta.get("tags", []), "categoryId": "27",
                     "defaultLanguage": "bn", "defaultAudioLanguage": "bn"},
-        "status": {"privacyStatus": privacy, "madeForKids": False,
-                   "selfDeclaredMadeForKids": False,
+        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
                    "containsSyntheticMedia": True},
     }
-    if publish_at:
-        body["status"]["publishAt"] = publish_at
-    # (real multipart upload omitted for brevity; guarded in production)
-    return {"video_id": "REAL_ID", "privacy": privacy, "publishAt": publish_at}
+    headers = {"Authorization": "Bearer " + token,
+               "Content-Type": "application/json; charset=UTF-8",
+               "X-Upload-Content-Type": "video/mp4",
+               "X-Upload-Content-Length": str(path.stat().st_size)}
+    session = requests.Session()
+    initial = session.post(
+        "https://www.googleapis.com/upload/youtube/v3/videos",
+        params={"uploadType": "resumable", "part": "snippet,status"},
+        json=body, headers=headers, timeout=40)
+    initial.raise_for_status()
+    location = initial.headers.get("Location", "")
+    parts = urlsplit(location)
+    if parts.scheme != "https" or parts.hostname not in ("www.googleapis.com", "youtube.googleapis.com"):
+        raise RuntimeError("বিশ্বস্ত YouTube resumable URL পাওয়া যায়নি")
+    with path.open("rb") as stream:
+        response = session.put(location, data=stream,
+                               headers={"Authorization": "Bearer " + token,
+                                        "Content-Type": "video/mp4",
+                                        "Content-Length": str(path.stat().st_size)},
+                               timeout=180)
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("id") or result.get("status", {}).get("privacyStatus") != "private":
+        raise RuntimeError("YouTube private response নিশ্চিত করা যায়নি; Studio-তে যাচাই করুন")
+    return {"video_id": result["id"], "privacy": "private", "publishAt": None}
 
 
 def fetch_recent_video_stats(mock: bool | None = None) -> list[dict]:
@@ -1132,6 +1157,8 @@ def write_run_summary_md(report: str, meta: dict) -> str:
 # ---------------------------------------------------------------------------
 def run_pipeline(mode: str = "test_short", mock: bool | None = None) -> dict:
     mock = MOCK if mock is None else mock
+    if not mock:
+        raise RuntimeError("LIVE PIPELINE DISABLED: real media/render and safe promotion not complete. No uploads made.")
     history = load_history()
     rng = make_run_rng()
     stats = fetch_channel_performance_summary(mock)
