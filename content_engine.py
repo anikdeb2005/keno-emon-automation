@@ -51,34 +51,16 @@ JSON object-এ কেবল এই keys দাও: title_bn, description_bn, na
 def gemini_draft(topic,kind,session=requests):
     key=os.environ.get('GEMINI_API_KEY')
     if not key:raise RuntimeError('GEMINI_API_KEY নেই')
-    url='https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
-    r=session.post(url,params={'key':key},json={'contents':[{'parts':[{'text':prompt(topic,kind)}]}],
-        'generationConfig':{'responseMimeType':'application/json','temperature':0.8}},timeout=90)
-    r.raise_for_status()
-    obj=r.json();raw=obj['candidates'][0]['content']['parts'][0]['text']
-    return json.loads(raw)
-
-def check_draft(topic,kind,draft,history):
-    required=('title_bn','description_bn','narration_bn','first_comment_bn','visual_queries_en','fact_claims')
-    if not isinstance(draft,dict) or any(k not in draft for k in required):raise ValueError('LLM JSON অসম্পূর্ণ')
-    if not isinstance(draft['visual_queries_en'],list) or len(draft['visual_queries_en'])<6:raise ValueError('visual query কম')
-    if not isinstance(draft['fact_claims'],list):raise ValueError('fact_claims list নয়')
-    count=len(draft['narration_bn'].split())
-    lo,hi=(600,700) if kind=='short' else (1200,1600)
-    if not lo<=count<=hi:raise ValueError(f'স্ক্রিপ্ট শব্দসীমা মানেনি: {count}')
-    if not all(x in draft['description_bn'] for x in ('✅','📌','💬')):raise ValueError('SEO template অসম্পূর্ণ')
-    if '?' not in draft['title_bn'] and '？' not in draft['title_bn']:raise ValueError('প্রশ্নধর্মী শিরোনাম নেই')
-    for field,key in [('title_bn','titles'),('description_bn','descriptions')]:
-        value=normalized(draft[field]);old={normalized(x) for x in history.get(key,[])}
-        if value in old:raise ValueError(field+' পুরনো লেখার পুনরাবৃত্তি')
-    bn_words=re.findall(r'[\u0980-\u09ff]{3,}',draft['narration_bn'])
-    if len(bn_words)<lo*0.6 or len(set(bn_words))/len(bn_words)<0.10:
-        raise ValueError('স্ক্রিপ্টে বাংলা বৈচিত্র্য নেই বা একই বাক্য ঘুরিয়ে লেখা হয়েছে')
-    return {'topic':topic,'kind':kind,'draft':draft,'word_count':count,
-            'status':'NEEDS_FACT_AND_FOOTAGE_REVIEW'}
-
-def prepare(history,kind='short',seed=0,session=requests):
-    if kind not in ('short','long'):raise ValueError('unknown kind')
-    topic=choose_topic(history,seed)
-    draft=gemini_draft(topic,kind,session)
-    return check_draft(topic,kind,draft,history)
+    headers={'x-goog-api-key':key}
+    base='https://generativelanguage.googleapis.com/v1beta/'
+    listing=session.get(base+'models',headers=headers,params={'pageSize':100},timeout=30)
+    if listing.status_code != 200:
+        raise RuntimeError(f'Gemini model list HTTP {listing.status_code}; key/API access যাচাই করুন')
+    models=[m['name'] for m in listing.json().get('models',[])
+            if 'generateContent' in m.get('supportedGenerationMethods',[])
+            and m.get('name','').startswith('models/gemini-')]
+    if not models:raise RuntimeError('এই API key-তে generateContent মডেল পাওয়া যায়নি')
+    # Select from what the key can actually use, never assume a model exists.
+    preferred=['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-3-flash']
+    models.sort(key=lambda name: next((i for i,p in enumerate(preferred)
+                 if name == 'models/'+p), 10 if 'flash' in name else 20))
