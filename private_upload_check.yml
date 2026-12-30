@@ -1,0 +1,36 @@
+name: Private upload check (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Choose dry_run first; PRIVATE test upload only with explicit choice'
+        required: true
+        type: choice
+        default: dry_run
+        options:
+          - dry_run
+          - upload_private
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install ffmpeg binary
+        if: inputs.confirmation == 'upload_private'
+        run: python -m pip install 'imageio-ffmpeg>=0.5.0'
+      - name: Run private upload diagnostic
+        env:
+          CONFIRM_PRIVATE_UPLOAD: ${{ inputs.confirmation == 'upload_private' && 'YES_PRIVATE_UPLOAD' || 'NO' }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python private_upload_check.py
