@@ -1,0 +1,66 @@
+name: Build ship video with selected voice (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replace-voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install renderer libraries
+        run: python -m pip install 'requests>=2.31,<3' 'imageio-ffmpeg>=0.5'
+      - name: Find the earlier successful real-footage preview artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY_FETCH'
+          import io,os,requests,zipfile,pathlib
+          repo=os.environ['REPOSITORY'];token=os.environ['GH_TOKEN']
+          headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json'}
+          url='https://api.github.com/repos/'+repo+'/actions/artifacts'
+          r=requests.get(url,headers=headers,params={'name':'real-moving-footage-preview','per_page':50},timeout=30)
+          if r.status_code!=200:raise RuntimeError('Cannot list Actions artifacts; HTTP '+str(r.status_code))
+          candidates=[x for x in r.json().get('artifacts',[]) if x.get('name')=='real-moving-footage-preview' and not x.get('expired')]
+          if not candidates:raise RuntimeError('No valid moving-footage preview artifact found; no fake video will be used')
+          candidates.sort(key=lambda x:x.get('created_at',''),reverse=True)
+          archive=requests.get(candidates[0]['archive_download_url'],headers=headers,timeout=90)
+          if archive.status_code!=200:raise RuntimeError('Artifact download failed; HTTP '+str(archive.status_code))
+          z=zipfile.ZipFile(io.BytesIO(archive.content))
+          matches=[n for n in z.namelist() if n.endswith('ship_REAL_footage_private_review.mp4')]
+          if len(matches)!=1:raise RuntimeError('Expected real-motion MP4 not in artifact')
+          video=z.read(matches[0]);path=pathlib.Path('source.mp4');path.write_bytes(video)
+          if len(video)<100000 or b'ftyp' not in video[:32]:raise RuntimeError('Source MP4 invalid')
+          print('Real-motion source retrieved:',len(video),'bytes; no YouTube upload')
+          PY_FETCH
+      - name: Verify selected Bengali narration is present
+        run: |
+          echo 'edc5f2a4e4a90e4e58ef96766497797d5017e16e09fb5729f21996e11614183d  selected_voice.opus' | sha256sum -c -
+      - name: Replace audio and validate final MP4
+        run: |
+          python - <<'PY_MUX'
+          import imageio_ffmpeg,subprocess,pathlib,re
+          ff=imageio_ffmpeg.get_ffmpeg_exe()
+          out=pathlib.Path('ship_selected_voice.mp4')
+          cmd=[ff,'-hide_banner','-loglevel','error','-y','-i','source.mp4',
+               '-i','selected_voice.opus','-map','0:v:0','-map','1:a:0',
+               '-c:v','copy','-c:a','aac','-b:a','128k','-shortest',
+               '-movflags','+faststart',str(out)]
+          subprocess.run(cmd,check=True,timeout=180)
+          if out.stat().st_size<100000 or b'ftyp' not in out.read_bytes()[:32]:
+              raise RuntimeError('Final MP4 invalid')
+          print('NEW REVIEW MP4 READY:',out.name,'bytes:',out.stat().st_size)
+          print('This workflow does NOT upload to YouTube or change the existing video.')
+          PY_MUX
+      - name: Downloadable video
+        uses: actions/upload-artifact@v4
+        with:
+          name: ship-selected-voice-review
+          path: ship_selected_voice.mp4
+          retention-days: 7
