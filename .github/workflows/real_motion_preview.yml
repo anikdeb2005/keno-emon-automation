@@ -1,0 +1,29 @@
+name: Render moving-footage preview (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install renderer libraries
+        run: python -m pip install 'requests>=2.31,<3' 'edge-tts>=6' 'imageio-ffmpeg>=0.5' 'Pillow>=10'
+      - name: Render moving-footage review (never uploads)
+        run: python real_motion_preview.py
+      - name: Save preview and footage attributions
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-moving-footage-preview
+          path: |
+            ship_REAL_footage_private_review.mp4
+            real_motion_work/footage_sources.json
+          retention-days: 7
