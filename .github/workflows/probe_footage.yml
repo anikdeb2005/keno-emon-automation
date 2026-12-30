@@ -1,0 +1,20 @@
+name: Check real moving footage (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install HTTP client
+        run: python -m pip install 'requests>=2.31,<3'
+      - name: Check licensed live-action footage availability
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python -c "import stock_video as s; hits=s.candidates('cargo ship ocean'); print('Usable moving clips:',len(hits)); assert hits, 'No qualifying clips'; print('Unique clip selection:',s.select_unique('cargo ship ocean',[])['id'])"
