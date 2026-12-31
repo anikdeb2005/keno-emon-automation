@@ -73,25 +73,14 @@ def history():
 def save(h):HISTORY.write_text(json.dumps(h,ensure_ascii=False,indent=2),'utf-8')
 
 
-def cadence(h,kind,publish_mode):
+def cadence(h,kind):
     today=dt.datetime.now(BDT).date();week=today-dt.timedelta(days=today.weekday())
-    uploads=h.get('uploads',[])
-    # Older records have no intent field: count them conservatively to avoid
-    # accidentally posting a second public video on the same day.
-    public=lambda x:x.get('intent','legacy') in ('public','legacy')
-    if publish_mode=='TEST_PRIVATE':
-        if any(x.get('date')==str(today) and x.get('kind')==kind
-               and x.get('intent')=='pilot_private' for x in uploads):
-            raise RuntimeError('আজ এই ধরনের একটি Private pilot হয়েছে; আবার নয়')
-        return
     if kind=='short':
-        if any(x.get('kind')=='short' and x.get('date')==str(today) and public(x)
-               for x in uploads):
-            raise RuntimeError('আজ একটি Public Short-এর চেষ্টা/আপলোড হয়েছে; আর নয়')
+        if any(x['kind']=='short' and x['date']==str(today) for x in h['uploads']):
+            raise RuntimeError('আজ একটি Short আপলোড হয়েছে; আর নয়')
     else:
         if today.weekday() not in (4,6):raise RuntimeError('Long শুধু শুক্রবার/রবিবার')
-        if sum(x.get('kind')=='long' and x.get('date','')>=str(week) and public(x)
-               for x in uploads)>=2:
+        if sum(x['kind']=='long' and x['date']>=str(week) for x in h['uploads'])>=2:
             raise RuntimeError('সপ্তাহে Long সীমা পূর্ণ')
 
 
@@ -332,7 +321,7 @@ def main(kind):
     publish_mode=os.environ.get('ENABLE_AUTO_PUBLISH')
     if publish_mode not in ('YES','TEST_PRIVATE'):
         raise RuntimeError('অনুমতি না থাকলে কোনো আপলোড নয়')
-    h=history();cadence(h,kind,publish_mode)
+    h=history();cadence(h,kind)
     topic,meta=draft(h,kind)
     voice,seconds=audio(meta['narration_bn'])
     lo,hi=(45,180) if kind=='short' else (360,900)
@@ -351,8 +340,7 @@ def main(kind):
     h['used_topics'].append(topic);h['titles'].append(meta['title_bn'])
     h['descriptions'].append(meta['description_bn'])
     h.setdefault('used_stock_ids',[]).extend(x['id'] for x in sources)
-    h['uploads'].append({'kind':kind,'date':str(dt.datetime.now(BDT).date()),'id':vid,
-                         'topic':topic,'intent':'pilot_private' if publish_mode=='TEST_PRIVATE' else 'public'})
+    h['uploads'].append({'kind':kind,'date':str(dt.datetime.now(BDT).date()),'id':vid,'topic':topic})
     save(h)
     (WORK/'sources.json').write_text(json.dumps(sources,ensure_ascii=False,indent=2),'utf-8')
     print('PRIVATE UPLOAD COMPLETED:',vid,flush=True)
