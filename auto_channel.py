@@ -27,6 +27,7 @@ WORK=ROOT/'channel_work'
 HISTORY=ROOT/'channel_history.json'
 FF=imageio_ffmpeg.get_ffmpeg_exe()
 BDT=dt.timezone(dt.timedelta(hours=6))
+RELEASE='2026-12-manual-private-unlimited-hd'
 # Expand the evergreen pool so daily runs do not exhaust topics after 15 uploads.
 EXTRA_TOPICS=[
  'লিফটের কাউন্টারওয়েট কেন লাগে','এস্কেলেটরের সিঁড়ি কীভাবে সমতল হয়',
@@ -73,14 +74,24 @@ def history():
 def save(h):HISTORY.write_text(json.dumps(h,ensure_ascii=False,indent=2),'utf-8')
 
 
-def cadence(h,kind):
+def cadence(h,kind,publish_mode):
     today=dt.datetime.now(BDT).date();week=today-dt.timedelta(days=today.weekday())
+    uploads=h.get('uploads',[])
+    # Older records have no intent field: count them conservatively to avoid
+    # accidentally posting a second public video on the same day.
+    public=lambda x:x.get('intent','legacy') in ('public','legacy')
+    if publish_mode=='TEST_PRIVATE':
+        # Unlimited MANUAL private tests; they never consume the public quota.
+        # Each still requires a fresh topic, title and stock clip IDs.
+        return
     if kind=='short':
-        if any(x['kind']=='short' and x['date']==str(today) for x in h['uploads']):
-            raise RuntimeError('আজ একটি Short আপলোড হয়েছে; আর নয়')
+        if any(x.get('kind')=='short' and x.get('date')==str(today) and public(x)
+               for x in uploads):
+            raise RuntimeError('আজ একটি Public Short-এর চেষ্টা/আপলোড হয়েছে; আর নয়')
     else:
         if today.weekday() not in (4,6):raise RuntimeError('Long শুধু শুক্রবার/রবিবার')
-        if sum(x['kind']=='long' and x['date']>=str(week) for x in h['uploads'])>=2:
+        if sum(x.get('kind')=='long' and x.get('date','')>=str(week) and public(x)
+               for x in uploads)>=2:
             raise RuntimeError('সপ্তাহে Long সীমা পূর্ণ')
 
 
@@ -176,10 +187,13 @@ def draft(h,kind):
     if len(title)>90:title=title[:86].rstrip()+'?'
     subject=next((v for k,v in ROOT_ENGLISH.items() if k in topic),None)
     if subject is None:raise RuntimeError('এই বিষয়ে মানসম্মত footage query নেই')
-    prefixes=['real','live action','documentary','close up','aerial','inside','industrial',
-              'engineering','construction','moving','water','mechanism','transport','working',
-              'wide view','real footage','detail','operating']
-    queries=[f'{subject} {q}' for q in prefixes]
+    # Keep every search anchored to the actual subject, never generic water,
+    # transport or machinery footage as filler.
+    anchors=subject.split()[:2]
+    queries=[subject]+[f'{" ".join(anchors)} {view}' for view in
+        ('close up','working','inside','aerial','real footage','engineering',
+         'construction','moving','documentary','detail','wide view',
+         'industrial','operation','mechanism','outdoor','factory','technical')]
     desc=(title+'\n'+narration[:95].strip()+'…\nএই ভিডিওতে জানবেন:\n'
           '✅ '+topic+'-এর আসল কারণ\n✅ বাস্তবে এর প্রয়োগ\n'
           '📌 শিক্ষামূলক ব্যাখ্যা; দৃশ্য লাইসেন্সযুক্ত স্টক ফুটেজ।\n'
@@ -217,11 +231,42 @@ def audio(text):
     return out,duration(out)
 
 
-def footage(queries,kind,previous_ids=()):
+# Pixabay search results can ignore query words: require subject evidence in the
+# clip's OWN tags, not merely in the query that happened to retrieve the clip.
+VISUAL_TAGS={
+ 'লিফট':('elevator','lift'), 'এস্কেলেটর':('escalator',),
+ 'জাহাজ':('ship','vessel','cargo boat'), 'বিমান':('airplane','aircraft','plane','aviation'),
+ 'উড়োজাহাজ':('airplane','aircraft','plane'), 'রানওয়ে':('runway','airplane','aircraft'),
+ 'রেল':('rail','train','locomotive'), 'ট্রেন':('rail','train','locomotive'),
+ 'ব্রিজ':('bridge',), 'সেতু':('bridge',), 'টানেল':('tunnel',),
+ 'সাবমেরিন':('submarine',), 'বিদ্যুৎ':('electric','power','transformer'),
+ 'বিদ্যুতের':('electric','power','transformer'), 'ট্রান্সফরমার':('transformer',),
+ 'রকেট':('rocket',), 'মেট্রো':('metro','subway','underground train'),
+ 'বাঁধ':('dam','hydroelectric'), 'মোবাইল':('cell tower','telecommunication','antenna'),
+ 'ফাইবার':('fiber optic','optical fiber'), 'ক্রেন':('crane',),
+ 'স্পেসস্যুট':('astronaut','space suit'), 'স্যাটেলাইট':('satellite',),
+}
+
+
+def relevant_tags(topic,tags):
+    key=next((k for k in VISUAL_TAGS if k in topic),None)
+    if key is None:return False
+    words=' '.join(re.findall(r'[a-z]+',str(tags).lower()))
+    return any(re.search(r'(?<![a-z])'+re.escape(term)+r'(?![a-z])',words)
+               for term in VISUAL_TAGS[key])
+
+
+def footage(queries,kind,previous_ids=(),topic=''):
+    if not topic or not any(k in topic for k in VISUAL_TAGS):
+        raise RuntimeError('বিষয়ভিত্তিক ফুটেজ যাচাইয়ের নিয়ম নেই; upload বন্ধ')
     used=set(map(str,previous_ids));found=[];sources=[]
+    count=10 if kind=='short' else 22
     for query in queries[:18]:
         for hit in stock.candidates(query):
             if hit['id'] in used or hit['duration']<5:continue
+            if not relevant_tags(topic,hit.get('tags','')):continue
+            if min(hit.get('width',0),hit.get('height',0))<720 or max(hit.get('width',0),hit.get('height',0))<1280:
+                continue  # avoid visibly soft upscaling to 720p
             path=WORK/f'clip_{len(found)}.mp4'
             try:
                 stock.download(hit,path)
@@ -229,21 +274,21 @@ def footage(queries,kind,previous_ids=()):
             except Exception:
                 continue
             found.append(path);sources.append({'id':hit['id'],'source':hit['source'],
-                'user':hit['user'],'query':query});used.add(hit['id'])
-            if len(found)>= (10 if kind=='short' else 22):break
-        if len(found)>= (10 if kind=='short' else 22):break
-    if len(found)<(10 if kind=='short' else 22):
-        raise RuntimeError('যথেষ্ট স্বতন্ত্র বাস্তব চলমান ফুটেজ নেই; AI still দিয়ে পূরণ নয়')
+                'user':hit['user'],'query':query,'tags':hit.get('tags','')});used.add(hit['id'])
+            if len(found)>=count:break
+        if len(found)>=count:break
+    if len(found)<count:
+        raise RuntimeError(f'বিষয়ের সঙ্গে মেলে এমন HD চলমান ফুটেজ {len(found)}/{count}; ভুল ক্লিপ দিয়ে পূরণ নয়')
     return found,sources
 
 
 def shot(source,index,kind,hook=''):
     WORK.mkdir(exist_ok=True)
-    dest=WORK/f'shot_{index}.mp4';size='540:960' if kind=='short' else '960:540'
+    dest=WORK/f'shot_{index}.mp4';size='720:1280' if kind=='short' else '1280:720'
     vf=f'scale={size}:force_original_aspect_ratio=increase,crop={size},eq=contrast=1.06:saturation=1.04,format=yuv420p'
     cmd=[FF,'-hide_banner','-loglevel','error','-y','-i',str(source)]
     if index==0 and hook:
-        w,h=(540,960) if kind=='short' else (960,540)
+        w,h=(720,1280) if kind=='short' else (1280,720)
         overlay=Image.new('RGBA',(w,h),(0,0,0,0));d=ImageDraw.Draw(overlay)
         d.rounded_rectangle((12,40,w-12,192),16,fill=(0,12,20,196))
         f=font(43 if kind=='short' else 49)
@@ -256,7 +301,7 @@ def shot(source,index,kind,hook=''):
               f'[0:v]{vf}[base];[base][1:v]overlay=0:0:enable=lt(t\\,2.5)[v]',
               '-map','[v]']
     else:cmd+=['-vf',vf]
-    cmd+=['-t','6','-r','15','-an','-c:v','libx264','-preset','veryfast','-crf','24',str(dest)]
+    cmd+=['-t','6','-r','24','-an','-c:v','libx264','-preset','medium','-crf','20',str(dest)]
     run(cmd,timeout=120)
     if duration(dest)<5.5:raise RuntimeError('ছয় সেকেন্ডের moving shot পাওয়া যায়নি')
     return dest
@@ -312,6 +357,7 @@ def thumbnail(video_path,title,kind):
 
 
 def main(kind):
+    print('AUTO_CHANNEL VERSION:',RELEASE,flush=True)
     if kind=='check':
         assert len(content.TOPICS)>=15
         assert FF and callable(tts.synthesize) and callable(youtube.upload_private)
@@ -321,12 +367,12 @@ def main(kind):
     publish_mode=os.environ.get('ENABLE_AUTO_PUBLISH')
     if publish_mode not in ('YES','TEST_PRIVATE'):
         raise RuntimeError('অনুমতি না থাকলে কোনো আপলোড নয়')
-    h=history();cadence(h,kind)
+    h=history();cadence(h,kind,publish_mode)
     topic,meta=draft(h,kind)
     voice,seconds=audio(meta['narration_bn'])
     lo,hi=(45,180) if kind=='short' else (360,900)
     if not lo<=seconds<=hi:raise RuntimeError(f'ভয়েস দৈর্ঘ্য {seconds:.1f}s; গ্রহণযোগ্য {lo}-{hi}s নয়')
-    clips,sources=footage(meta['visual_queries_en'],kind,h.get('used_stock_ids',[]))
+    clips,sources=footage(meta['visual_queries_en'],kind,h.get('used_stock_ids',[]),topic=topic)
     output=video(clips,voice,seconds,kind,meta['narration_bn'].split('।')[0])
     thumb=thumbnail(output,meta['title_bn'],kind)
     # Thumbnail and first seconds are pulled from subject-relevant REAL moving footage.
@@ -340,7 +386,8 @@ def main(kind):
     h['used_topics'].append(topic);h['titles'].append(meta['title_bn'])
     h['descriptions'].append(meta['description_bn'])
     h.setdefault('used_stock_ids',[]).extend(x['id'] for x in sources)
-    h['uploads'].append({'kind':kind,'date':str(dt.datetime.now(BDT).date()),'id':vid,'topic':topic})
+    h['uploads'].append({'kind':kind,'date':str(dt.datetime.now(BDT).date()),'id':vid,
+                         'topic':topic,'intent':'pilot_private' if publish_mode=='TEST_PRIVATE' else 'public'})
     save(h)
     (WORK/'sources.json').write_text(json.dumps(sources,ensure_ascii=False,indent=2),'utf-8')
     print('PRIVATE UPLOAD COMPLETED:',vid,flush=True)
