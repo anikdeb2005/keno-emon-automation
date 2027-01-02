@@ -1437,6 +1437,10 @@ def rank_candidates_by_live_demand(
 def discover_topic_with_facts(history: dict[str, Any], custom_topic: str = "") -> dict[str, Any]:
     """Select an unused, high-retention, monetization-safe topic grounded in real facts."""
     used = {str(t).strip().lower() for t in history.get("used_topics", [])}
+    try:
+        used |= {str(t).strip().lower() for t in json.loads(os.getenv("RETRY_EXCLUDED_TOPICS", "[]"))}
+    except (ValueError,TypeError):
+        raise RuntimeError("Retry topic exclusions invalid")
 
     if custom_topic.strip():
         raise RuntimeError("Custom topics disabled: curated engineering WHY/HOW only")
@@ -4501,7 +4505,15 @@ def promote_to_scheduled_public(video_id: str, delay_min: int = 10, target_bdt_t
     try:
         from upload_scheduled import schedule_public
         token = get_youtube_access_token()
-        when = schedule_public(video_id, token)
+        actual_now = dt.datetime.now(dt.timezone.utc)
+        effective_now = actual_now
+        if target_bdt_time and re.fullmatch(r"\d{1,2}:\d{2}",target_bdt_time):
+            hh,mm = map(int,target_bdt_time.split(':'))
+            if hh>23 or mm>59:raise RuntimeError('Invalid target BDT time')
+            target = actual_now.astimezone(BDT_TZ).replace(
+                hour=hh,minute=mm,second=0,microsecond=0).astimezone(dt.timezone.utc)
+            effective_now = max(actual_now,target-dt.timedelta(minutes=10))
+        when = schedule_public(video_id, token, now=effective_now)
         bdt = dt.datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(
             dt.timezone(dt.timedelta(hours=6))).strftime("%Y-%m-%d %I:%M %p BDT")
         return True, bdt, f"PRIVATE upload completed; PUBLIC scheduled >=10m later: {bdt}"
@@ -4786,6 +4798,10 @@ def main() -> int:
         # Step 1: Discover real, monetization-safe topic + facts + archival images
         topic_data = discover_topic_with_facts(history, custom_topic=args.custom_topic)
 
+    global RUN_TOPIC_SELECTED
+    RUN_TOPIC_SELECTED = str(topic_data.get("topic_en", ""))
+    log(f"Attempt topic: {RUN_TOPIC_SELECTED}")
+
     if is_promo_short and args.voice == "auto" and forced_voice_from_long in ("male", "female", "male_crisp", "female_crisp"):
         voice_choice = forced_voice_from_long
         voice_reason_bn = "আজকের লং ভিডিওর সাথে সামঞ্জস্য রাখতে একই কণ্ঠ রাখা হয়েছে"
@@ -4850,7 +4866,7 @@ def main() -> int:
                 history.setdefault("upload_receipts", []).append({"id": yt_id, "kind": "long", "date_utc": date_tag})
                 save_history(history)
                 if args.privacy == "public":
-                    ok, bdt, msg = promote_to_scheduled_public(yt_id, delay_min=10)
+                    ok, bdt, msg = promote_to_scheduled_public(yt_id, delay_min=10, target_bdt_time='20:30')
                     if not ok:
                         save_history(history)
                         raise RuntimeError(msg)
@@ -5041,7 +5057,7 @@ def main() -> int:
     if args.privacy == "public" and built_shorts and not args.skip_upload:
         if not winner_id:
             raise RuntimeError("Short winner upload ID missing; no public schedule")
-        ok_prom, sched_bdt, msg = promote_to_scheduled_public(winner_id, delay_min=10)
+        ok_prom, sched_bdt, msg = promote_to_scheduled_public(winner_id, delay_min=10, target_bdt_time='19:00')
         if not ok_prom:
             raise RuntimeError(msg)
         for row in history["uploads"]:
@@ -5104,5 +5120,33 @@ def main() -> int:
     return 0
 
 
+RUN_TOPIC_SELECTED = ""
+
+
+def run_with_topic_fallback(max_topics: int = 4) -> int:
+    global RUN_TOPIC_SELECTED
+    excluded: list[str] = []
+    for attempt in range(1,max_topics+1):
+        RUN_TOPIC_SELECTED = ""
+        previous_ids={str(x.get("id","")) for x in load_history().get("upload_receipts",[])}
+        os.environ["RETRY_EXCLUDED_TOPICS"] = json.dumps(excluded)
+        try:
+            log(f"Engineering topic attempt {attempt}/{max_topics}")
+            return main()
+        except RuntimeError as exc:
+            current_ids={str(x.get("id","")) for x in load_history().get("upload_receipts",[])}
+            reason=str(exc)
+            preupload_media_error=any(token in reason for token in (
+                "relevant real moving footage unavailable", "No real first-scene video frame",
+                "No real moving-footage frame", "প্রথম ৩০ সেকেন্ডের ভয়েসে মূল বিষয়",
+                "এই বিষয়ের নির্ভরযোগ্য বাংলা মূল কীওয়ার্ড নেই",
+                "Moving shot", "moving footage unreadable"))
+            if not preupload_media_error or current_ids!=previous_ids or not RUN_TOPIC_SELECTED:
+                raise
+            excluded.append(RUN_TOPIC_SELECTED)
+            log(f"Footage/voice mismatch for {RUN_TOPIC_SELECTED}; switching engineering topic. New narration and voice will be generated.")
+    raise RuntimeError(f"{max_topics}টি engineering বিষয়ে মানসম্মত ফুটেজ মেলেনি; ভুল ভিডিও আপলোড নয়")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_with_topic_fallback())
