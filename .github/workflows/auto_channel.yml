@@ -1,98 +1,203 @@
-name: Keno Emon automatic videos
+name: Bangla AI Video Automation
 
 on:
+  # দুই বাংলার পিক টাইম অনুযায়ী আগে থেকেই রান শুরু করে YouTube-এ EXACT টাইমে Schedule করে আপলোড করে!
+  # (যদি কোনোদিন GitHub সার্ভার দেরিতে শুরু করে, তবে আপলোডের ঠিক ৫ মিনিট পর অটো পাবলিক হবে!)
+  schedule:
+    # ১) প্রতিদিন দুপুর ১২:৩৫ BDT (06:35 UTC) শুরু -> YouTube-এ ঠিক ১:০০ PM BDT শিডিউল (বা +৫ মিঃ পর অটো পাবলিক!)
+    - cron: "35 6 * * *"
+    # ২) প্রতিদিন সন্ধ্যা ৬:৩১ BDT (12:31 UTC) শুরু -> YouTube-এ ঠিক ৭:০০ PM BDT / ৬:৩০ PM IST গোল্ডেন স্লট শিডিউল!
+    - cron: "31 12 * * *"
+    # ৩) রবি (0), মঙ্গল (2) ও শুক্র (5) রাত ৭:৫৫ BDT (13:55 UTC) শুরু -> YouTube-এ ঠিক ৮:৩০ PM BDT (Long 16:9 ডকুমেন্টারি!)
+    - cron: "55 13 * * 0,2,5"
+
+  # মোবাইল থেকেই যেকোনো সময় ম্যানুয়ালি রান করার বাটন
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Choose check first, then pilot_private. Public modes require the gate.'
+        description: "কোন ধরনের ভিডিও বানাবে?"
         required: true
+        default: "short"
         type: choice
-        default: check
         options:
-          - check
-          - pilot_private
+          - test_short
           - short
           - long
-  schedule:
-    - cron: '40 12 * * *'
-    - cron: '10 14 * * 0,5'
-
-concurrency:
-  group: keno-emon-automatic-publisher
-  cancel-in-progress: false
+          - full_bundle
+      short_style:
+        description: "Shorts দৈর্ঘ্য (deep = ~২.৫ মিঃ ভাইরাল স্টাইল [সেরা!], fast = ~৪৫ সেঃ দ্রুত শর্ট)"
+        required: true
+        default: "deep"
+        type: choice
+        options:
+          - deep
+          - fast
+      privacy:
+        description: "YouTube প্রাইভেসি (public দিলে শিডিউল হয়ে ৫ মিঃ পর অটো পাবলিক হবে!)"
+        required: true
+        default: "public"
+        type: choice
+        options:
+          - public
+          - unlisted
+          - private
+      publish_delay_min:
+        description: "public হলে আপলোডের কত মিনিট পর অটো পাবলিক হবে? (0 = সাথে সাথে, 5 = সেরা!)"
+        required: false
+        default: "5"
+        type: string
+      voice:
+        description: "বাংলা ভয়েস (auto = টপিক অনুযায়ী AI নিজেই পুরুষ/নারী বাছবে)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - male
+          - female
+          - male_crisp
+          - female_crisp
+      skip_upload:
+        description: "শুধু ভিডিও বানিয়ে ডাউনলোড করবে? (YouTube আপলোড ছাড়া)"
+        required: false
+        default: false
+        type: boolean
+      custom_topic:
+        description: "নিজের টপিক (ইংরেজি Wikipedia নাম) — খালি রাখলে AI নিজেই বাছবে!"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: bangla-ai-video-run
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  create-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
-    env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-      PUBLIC_GATE: ${{ vars.ENABLE_AUTO_PUBLISH }}
-      MANUAL_MODE: ${{ inputs.mode }}
-      CRON: ${{ github.event.schedule }}
+    timeout-minutes: 55
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - name: Install tools and Bengali font
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install FFmpeg, Pango & Bangla fonts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y fonts-noto-core
-          python -m pip install 'requests>=2.31,<3' 'imageio-ffmpeg>=0.5' 'Pillow>=10'
-      - name: Validate and run
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg pango1.0-tools libcairo2 libpangocairo-1.0-0 fonts-noto-core fonts-beng fontconfig
+          mkdir -p ~/.local/share/fonts
+          curl -fsSL -o ~/.local/share/fonts/HindSiliguri-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/hindsiliguri/HindSiliguri-Bold.ttf" || true
+          curl -fsSL -o ~/.local/share/fonts/HindSiliguri-SemiBold.ttf "https://github.com/google/fonts/raw/main/ofl/hindsiliguri/HindSiliguri-SemiBold.ttf" || true
+          fc-cache -f || true
+          fc-list :lang=bn family | sort -u || true
+
+      - name: Install Python dependencies
         run: |
-          set -euo pipefail
-          python -m py_compile auto_channel.py content_engine_v4.py gemini_tts_probe.py stock_video.py upload_scheduled.py
-          python auto_channel.py check
-          mode="$MANUAL_MODE"
-          if [ -z "$mode" ] && [ "$CRON" = '40 12 * * *' ]; then mode=short; fi
-          if [ -z "$mode" ] && [ "$CRON" = '10 14 * * 0,5' ]; then mode=long; fi
-          if [ "$mode" = check ]; then exit 0; fi
-          if [ "$mode" = pilot_private ]; then
-            export ENABLE_AUTO_PUBLISH=TEST_PRIVATE
-            mode=short
-          elif [ "$mode" = short ] || [ "$mode" = long ]; then
-            if [ "$PUBLIC_GATE" != true ]; then
-              echo 'ERROR: Public publishing disabled. Set repo Actions Variable ENABLE_AUTO_PUBLISH to true only AFTER a private pilot succeeds.'
-              exit 1
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Bangla AI Automation
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          DEFAULT_PRIVACY: ${{ vars.DEFAULT_PRIVACY || 'public' }}
+          PUBLISH_DELAY_MIN: ${{ vars.PUBLISH_DELAY_MIN || '5' }}
+          CHANNEL_TAG: ${{ vars.CHANNEL_TAG || 'BF' }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_SHORT_STYLE: ${{ inputs.short_style }}
+          INPUT_PRIVACY: ${{ inputs.privacy }}
+          INPUT_DELAY_MIN: ${{ inputs.publish_delay_min }}
+          INPUT_VOICE: ${{ inputs.voice }}
+          INPUT_SKIP_UPLOAD: ${{ inputs.skip_upload }}
+          INPUT_TOPIC: ${{ inputs.custom_topic }}
+        run: |
+          EXTRA_FLAGS=""
+          SHORT_STYLE="deep"
+          TARGET_BDT=""
+          DELAY_MIN="${PUBLISH_DELAY_MIN:-5}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="$INPUT_MODE"
+            SHORT_STYLE="${INPUT_SHORT_STYLE:-deep}"
+            PRIVACY="$INPUT_PRIVACY"
+            DELAY_MIN="${INPUT_DELAY_MIN:-5}"
+            VOICE="$INPUT_VOICE"
+            TOPIC="$INPUT_TOPIC"
+            if [ "$INPUT_SKIP_UPLOAD" = "true" ]; then
+              EXTRA_FLAGS="--skip-upload"
             fi
-            export ENABLE_AUTO_PUBLISH=YES
           else
-            echo 'ERROR: Unknown mode'; exit 1
+            PRIVACY=$(echo "${DEFAULT_PRIVACY:-public}" | tr '[:upper:]' '[:lower:]' | xargs)
+            VOICE="auto"
+            TOPIC=""
+            if [ "$SCHEDULE_CRON" = "55 13 * * 0,2,5" ]; then
+              MODE="long"
+              TARGET_BDT="20:30"
+            elif [ "$SCHEDULE_CRON" = "31 12 * * *" ]; then
+              MODE="short"
+              TARGET_BDT="19:00"
+            else
+              MODE="short"
+              TARGET_BDT="13:00"
+            fi
           fi
-          echo "Starting mode=$mode; gate=$ENABLE_AUTO_PUBLISH"
-          python -u auto_channel.py "$mode" 2>&1 | tee pipeline.log
-          if [ "$ENABLE_AUTO_PUBLISH" = TEST_PRIVATE ]; then
-            grep -q 'PRIVATE PILOT ONLY:' pipeline.log || { echo 'ERROR: No private upload confirmation'; exit 1; }
-          else
-            grep -q 'SCHEDULE ACCEPTED' pipeline.log || { echo 'ERROR: No scheduling confirmation'; exit 1; }
+
+          if ! [[ "$DELAY_MIN" =~ ^[0-9]+$ ]]; then
+            DELAY_MIN="5"
           fi
-      - name: Save upload ledger
-        if: always()
+
+          echo "Running mode=$MODE short_style=$SHORT_STYLE privacy=$PRIVACY delay=${DELAY_MIN}m target_bdt=${TARGET_BDT:-auto+delay} voice=$VOICE extra=$EXTRA_FLAGS cron=$SCHEDULE_CRON"
+          python automation.py --mode "$MODE" --short-style "$SHORT_STYLE" --privacy "$PRIVACY" --publish-delay-min "$DELAY_MIN" --target-bdt-time "$TARGET_BDT" --voice "$VOICE" --custom-topic "$TOPIC" $EXTRA_FLAGS
+
+      - name: Save updated topic history
         run: |
-          if [ -f channel_history.json ]; then
-            git config user.name channel-bot
-            git config user.email bot@users.noreply.github.com
-            git add channel_history.json
-            git diff --cached --quiet || git commit -m 'Record video upload [skip ci]'
-            git push
+          if [ -f history.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add history.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update topic history [skip ci]"
+              git pull --rebase origin main || true
+              git push
+            fi
           fi
-      - name: Save diagnostic log
-        if: always()
+
+      - name: Upload TikTok, Cover & Summary files (keeps GitHub free 500MB storage safe!)
+        if: always() && github.event.inputs.skip_upload != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: automatic-video-log
+          name: tiktok-ready-${{ github.run_number }}
           path: |
-            pipeline.log
-            channel_work/sources.json
+            output/tiktok_ready/
+            output/RUN_SUMMARY.md
+            output/*_THUMB.jpg
+          retention-days: 4
           if-no-files-found: ignore
-          retention-days: 7
+
+      - name: Upload ALL output files (only when skip_upload is true)
+        if: always() && github.event.inputs.skip_upload == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-videos-${{ github.run_number }}
+          path: output/
+          retention-days: 3
+          if-no-files-found: ignore
