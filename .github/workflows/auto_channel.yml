@@ -1,32 +1,29 @@
-name: Keno Emon automatic videos
+name: Keno Emon engineering reference automation
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Choose check first, then pilot_private. Public modes require the gate.'
-        required: true
+        description: 'pilot_private never publishes; short/long need the existing ENABLE_AUTO_PUBLISH variable'
         type: choice
-        default: check
+        required: true
+        default: pilot_private
         options:
-          - check
           - pilot_private
           - short
           - long
   schedule:
-    # Start early; actual YouTube publishAt aims for 19:00 / 20:30 BDT.
-    - cron: '10 11 * * *'
-    - cron: '30 11 * * 0,2,5'
+    - cron: '40 12 * * *'
+    - cron: '10 14 * * 0,2,5'
 
 concurrency:
   group: keno-emon-automatic-publisher
   cancel-in-progress: false
-
 permissions:
   contents: write
 
 jobs:
-  publish:
+  produce:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -44,56 +41,53 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install tools and Bengali font
+      - name: Install reference pipeline dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y fonts-noto-core
-          python -m pip install 'requests>=2.31,<3' 'edge-tts>=6' 'imageio-ffmpeg>=0.5' 'Pillow>=10'
-      - name: Validate and run
+          sudo apt-get install -y ffmpeg fontconfig fonts-noto-core pango1.0-tools
+          python -m pip install 'requests>=2.31,<3' 'edge-tts>=6' 'gTTS>=2.4' 'Pillow>=10' 'numpy>=1.26,<3'
+      - name: Run engineering publisher
         run: |
           set -euo pipefail
-          python -m py_compile auto_channel.py content_engine_v4.py gemini_tts_probe.py stock_video.py upload_scheduled.py
-          python auto_channel.py check
+          python -m py_compile automation.py upload_scheduled.py
           mode="$MANUAL_MODE"
-          if [ -z "$mode" ] && [ "$CRON" = '10 11 * * *' ]; then mode=short; fi
-          if [ -z "$mode" ] && [ "$CRON" = '30 11 * * 0,2,5' ]; then mode=long; fi
-          if [ "$mode" = check ]; then exit 0; fi
+          if [ -z "$mode" ] && [ "$CRON" = '40 12 * * *' ]; then mode=short; fi
+          if [ -z "$mode" ] && [ "$CRON" = '10 14 * * 0,2,5' ]; then mode=long; fi
           if [ "$mode" = pilot_private ]; then
-            export ENABLE_AUTO_PUBLISH=TEST_PRIVATE
+            privacy=private
             mode=short
           elif [ "$mode" = short ] || [ "$mode" = long ]; then
             if [ "$PUBLIC_GATE" != true ]; then
-              echo 'ERROR: Public publishing disabled. Set repo Actions Variable ENABLE_AUTO_PUBLISH to true only AFTER a private pilot succeeds.'
-              exit 1
+              echo 'ERROR: ENABLE_AUTO_PUBLISH must be true for public scheduling'; exit 1
             fi
-            export ENABLE_AUTO_PUBLISH=YES
+            privacy=public
           else
-            echo 'ERROR: Unknown mode'; exit 1
+            echo 'ERROR: unsupported mode'; exit 1
           fi
-          echo "Starting mode=$mode; gate=$ENABLE_AUTO_PUBLISH"
-          python -u auto_channel.py "$mode" 2>&1 | tee pipeline.log
-          if [ "$ENABLE_AUTO_PUBLISH" = TEST_PRIVATE ]; then
-            grep -q 'PRIVATE PILOT ONLY:' pipeline.log || { echo 'ERROR: No private upload confirmation'; exit 1; }
+          echo "Engineering pipeline mode=$mode privacy=$privacy; PRIVATE upload first, PUBLIC +10 minutes only on success"
+          python -u automation.py --mode "$mode" --privacy "$privacy" --voice male --publish-delay-min 10 2>&1 | tee pipeline.log
+          if [ "$privacy" = public ]; then
+            grep -q 'PRIVATE upload completed; PUBLIC scheduled' pipeline.log || { echo 'ERROR: no confirmed +10 minute public schedule'; exit 1; }
           else
-            grep -q 'SCHEDULE ACCEPTED' pipeline.log || { echo 'ERROR: No scheduling confirmation'; exit 1; }
+            grep -q 'Uploaded to YouTube' pipeline.log || { echo 'ERROR: no confirmed private upload'; exit 1; }
           fi
-      - name: Save upload ledger
+      - name: Persist upload ledger
         if: always()
         run: |
-          if [ -f channel_history.json ]; then
+          if [ -f history.json ]; then
             git config user.name channel-bot
             git config user.email bot@users.noreply.github.com
-            git add channel_history.json
-            git diff --cached --quiet || git commit -m 'Record video upload [skip ci]'
+            git add history.json
+            git diff --cached --quiet || git commit -m 'Record engineering upload [skip ci]'
             git push
           fi
-      - name: Save diagnostic log
+      - name: Save run report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: automatic-video-log
+          name: engineering-run-${{ github.run_id }}
           path: |
             pipeline.log
-            channel_work/sources.json
+            output/RUN_SUMMARY.md
           if-no-files-found: ignore
           retention-days: 7
